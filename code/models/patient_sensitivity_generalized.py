@@ -267,6 +267,19 @@ def build_master_table_rows(
                             f"counts_{support}_{energy_slug}_{count_name}"
                         ] = value
 
+            for energy, width_kev in matched.get(
+                "window_widths_kev", {}
+            ).items():
+                row[f"energy_width_{_column_slug(energy)}_kev"] = width_kev
+
+            for support, count_values in matched.get(
+                "primary_counts", {}
+            ).items():
+                for count_name, value in count_values.items():
+                    row[
+                        f"counts_{support}_primary_tew_{count_name}"
+                    ] = value
+
             for rate_mode, values in observation["rate_modes"].items():
                 measurement_rate = np.asarray(
                     values["measurement_rate"], dtype=np.float64

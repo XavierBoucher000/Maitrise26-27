@@ -497,6 +497,7 @@ def mode_matched_measurements(
     tew_gm = ac.geometric_mean(tew_ap, tew_pa)
 
     window_counts: Dict[str, Dict[str, Dict[str, float]]] = {}
+    primary_counts: Dict[str, Dict[str, float]] = {}
     for support_name, region in (("full", full_slice), ("crop", crop_slice)):
         window_counts[support_name] = {}
         for energy in energies:
@@ -508,7 +509,21 @@ def mode_matched_measurements(
                 "pa_counts": pa_counts,
                 "ap_pa_counts": ap_counts + pa_counts,
                 "gm_counts": gm_counts,
+                "gm_global_counts": float(
+                    np.sqrt(max(ap_counts, 0.0) * max(pa_counts, 0.0))
+                ),
             }
+        primary_ap = float(np.sum(tew_ap[region]))
+        primary_pa = float(np.sum(tew_pa[region]))
+        primary_counts[support_name] = {
+            "ap_counts": primary_ap,
+            "pa_counts": primary_pa,
+            "ap_pa_counts": primary_ap + primary_pa,
+            "gm_counts": float(np.sum(tew_gm[region])),
+            "gm_global_counts": float(
+                np.sqrt(max(primary_ap, 0.0) * max(primary_pa, 0.0))
+            ),
+        }
 
     def support_slice(geometry: str) -> tuple[slice, slice]:
         return crop_slice if geometry == GEOMETRY_CROP_GM else full_slice
@@ -647,7 +662,11 @@ def mode_matched_measurements(
         "raw_rates": raw_rates,
         "tew_rates": tew_rates,
         "all_four_full_ap_pa_rate": all_four_full_ap_pa_rate,
+        "window_widths_kev": {
+            energy: float(widths[energy]) for energy in energies
+        },
         "window_counts": window_counts,
+        "primary_counts": primary_counts,
         "wide_spectrum_counts_by_view": rwo_counts_by_view,
         "wide_spectrum_cps_by_view": rwo_cps_by_view,
         "wide_spectrum_mean_cps": rwo_cps,

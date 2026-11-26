@@ -32,6 +32,7 @@ import matplotlib.pyplot as plt
 from matplotlib import colors as mcolors
 from matplotlib.patches import Patch
 import numpy as np
+from scipy.optimize import lsq_linear
 
 from core import figure_layout
 
@@ -88,6 +89,7 @@ CYCLE_COLORS = {
     ("p11", "2026-07__Studies"): "#6f4c9b",  # violet
     ("p8", "2026-06__Studies"): "#d62728",   # rouge
     ("p17", "2026-09__Studies"): "#2ca02c",  # vert
+    ("p17", "2026-10__Studies"): "#00876c",  # vert sarcelle
 }
 DEFAULT_CYCLE_COLOR = "#777777"
 
@@ -101,6 +103,11 @@ FIT_METHODS = {
         "label": "intercept libre",
         "short_label": "Intercept libre",
         "calibration_method": "J0_J2_fit_free_intercept",
+    },
+    "nonnegative_intercept": {
+        "label": "intercept non négatif",
+        "short_label": "Intercept ≥ 0",
+        "calibration_method": "J0_J2_fit_nonnegative_intercept",
     },
     "anchored_j0": {
         "label": "passage imposé par J0",
@@ -309,6 +316,9 @@ def linear_sensitivity_fit(
 
     ``origin`` ajuste ``R = S*A``.
     ``free_intercept`` ajuste ``R = S*A + b``.
+    ``nonnegative_intercept`` ajuste la meme relation avec ``S >= 0`` et
+    ``b >= 0``.  L'intercept peut alors representer un offset de fond constant,
+    sans toutefois constituer une mesure directe du bruit de fond.
     ``anchored_j0`` ajuste ``R - R0 = S*(A - A0)`` et passe donc exactement
     par le premier timepoint, sans imposer le point théorique (0, 0).
     """
@@ -319,6 +329,7 @@ def linear_sensitivity_fit(
     if x.shape != y.shape or x.ndim != 1 or x.size < 2:
         raise ValueError("activity et rate doivent contenir au moins deux points")
 
+    constrained_solution: np.ndarray | None = None
     if fit_method == "origin":
         design_x = x
         design_y = y
@@ -331,6 +342,21 @@ def linear_sensitivity_fit(
         denominator = float(np.dot(design_x, design_x))
         degrees_of_freedom = int(x.size) - 2
         intercept = math.nan
+    elif fit_method == "nonnegative_intercept":
+        design_matrix = np.column_stack((x, np.ones_like(x)))
+        result = lsq_linear(
+            design_matrix,
+            y,
+            bounds=(np.asarray([0.0, 0.0]), np.asarray([np.inf, np.inf])),
+        )
+        if not result.success:
+            raise ValueError("Echec de l'ajustement a intercept non negatif")
+        constrained_solution = np.asarray(result.x, dtype=float)
+        design_x = x - float(np.mean(x))
+        design_y = y - float(np.mean(y))
+        denominator = float(np.dot(design_x, design_x))
+        degrees_of_freedom = int(x.size) - 2
+        intercept = float(constrained_solution[1])
     else:
         design_x = x - x[0]
         design_y = y - y[0]
@@ -340,7 +366,11 @@ def linear_sensitivity_fit(
 
     if denominator <= 0.0:
         raise ValueError("Impossible d'ajuster une pente avec ces activités")
-    slope = float(np.dot(design_x, design_y) / denominator)
+    slope = (
+        float(constrained_solution[0])
+        if constrained_solution is not None
+        else float(np.dot(design_x, design_y) / denominator)
+    )
     if fit_method == "free_intercept":
         intercept = float(np.mean(y) - slope * np.mean(x))
     elif fit_method == "anchored_j0":
@@ -351,11 +381,35 @@ def linear_sensitivity_fit(
     residual_sum = float(np.sum(residuals**2))
     total_sum = float(np.sum((y - np.mean(y)) ** 2))
     r_squared = 1.0 - residual_sum / total_sum if total_sum > 0.0 else math.nan
-    slope_se = (
-        float(np.sqrt((residual_sum / degrees_of_freedom) / denominator))
-        if degrees_of_freedom > 0
-        else math.nan
-    )
+    if constrained_solution is not None:
+        # When the non-negative intercept is active at zero, the fit has only
+        # one free parameter and its uncertainty is the same conditional
+        # approximation as for an origin-constrained slope.  Otherwise, use
+        # the usual two-parameter linear-regression approximation.
+        intercept_at_boundary = bool(
+            intercept <= max(1e-8, 1e-10 * float(np.max(np.abs(y))))
+        )
+        se_degrees_of_freedom = (
+            int(x.size) - 1 if intercept_at_boundary else int(x.size) - 2
+        )
+        se_denominator = (
+            float(np.dot(x, x)) if intercept_at_boundary else denominator
+        )
+        slope_se = (
+            float(
+                np.sqrt(
+                    (residual_sum / se_degrees_of_freedom) / se_denominator
+                )
+            )
+            if se_degrees_of_freedom > 0 and se_denominator > 0.0
+            else math.nan
+        )
+    else:
+        slope_se = (
+            float(np.sqrt((residual_sum / degrees_of_freedom) / denominator))
+            if degrees_of_freedom > 0
+            else math.nan
+        )
     pointwise_sensitivity = y / x
     m0_mean = float(np.mean(pointwise_sensitivity))
     if slope == 0.0:
@@ -577,6 +631,7 @@ def build_point_error_rows(
                 "J0_J2_fit",
                 "J0_J2_fit_origin",
                 "J0_J2_fit_free_intercept",
+                "J0_J2_fit_nonnegative_intercept",
                 "J0_J2_fit_anchored_J0",
             }:
                 used_for_sensitivity = True
@@ -2167,6 +2222,12 @@ L'origine est imposee: zero activite implique zero taux de comptage.""",
 
 La pente S et l'intercept b sont estimes simultanement. Aucun passage par
 l'origine ni par J0 n'est impose.""",
+        "nonnegative_intercept": """    R_i = S * A_reference,i + b
+    avec S >= 0 et b >= 0
+
+La pente et l'intercept sont ajustes par moindres carres bornes. L'intercept
+peut representer un offset de fond constant, mais il ne mesure pas a lui seul
+le bruit de fond Poisson ni un balayage a blanc.""",
         "anchored_j0": """    R_i - R_0 = S * (A_reference,i - A_reference,0)
 
 La droite passe exactement par J0, mais le point theorique (0, 0) n'est pas
@@ -2514,22 +2575,30 @@ def run_reference_sensitivity_sections(
     reference_label: str,
     reference_description: str,
 ) -> dict[str, Path]:
-    """Produire J0 et trois variantes comparables de la pente J0--J2."""
+    """Produire J0 et quatre variantes comparables de la pente J0--J2."""
     output_root = Path(output_root)
     section_j0 = output_root / "1_sensibilite_J0"
     section_slope = output_root / "2_sensibilite_J0_J2"
     section_comparison = output_root / "4_comparaison_J0_force_vs_pente"
     section_free = output_root / "5_pente_intercept_libre"
+    section_nonnegative = output_root / "5b_pente_intercept_non_negatif"
     section_anchored = output_root / "6_pente_ancree_J0"
     for section in (
         section_j0,
         section_slope,
         section_comparison,
         section_free,
+        section_nonnegative,
         section_anchored,
     ):
         section.mkdir(parents=True, exist_ok=True)
-    for section in (section_j0, section_slope, section_free, section_anchored):
+    for section in (
+        section_j0,
+        section_slope,
+        section_free,
+        section_nonnegative,
+        section_anchored,
+    ):
         _remove_legacy_supportless_outputs(section)
 
     outputs: dict[str, Path] = {}
@@ -2558,6 +2627,14 @@ def run_reference_sensitivity_sections(
             count_support=count_support,
             fit_method="free_intercept",
         )
+        nonnegative_outputs = run_prepared_analysis(
+            rows,
+            section_nonnegative / support_folder,
+            reference_label=reference_label,
+            reference_description=reference_description,
+            count_support=count_support,
+            fit_method="nonnegative_intercept",
+        )
         anchored_outputs = run_prepared_analysis(
             rows,
             section_anchored / support_folder,
@@ -2576,6 +2653,12 @@ def run_reference_sensitivity_sections(
             {
                 f"free_intercept_{count_support}_{name}": path
                 for name, path in free_outputs.items()
+            }
+        )
+        outputs.update(
+            {
+                f"nonnegative_intercept_{count_support}_{name}": path
+                for name, path in nonnegative_outputs.items()
             }
         )
         outputs.update(
@@ -2609,7 +2692,7 @@ def run_reference_sensitivity_sections(
 
 def run_analysis(master_table: Path, output_dir: Path) -> dict[str, Path]:
     rows = prepare_qspect_reference_rows(load_master_table(master_table))
-    return run_reference_sensitivity_sections(
+    outputs = run_reference_sensitivity_sections(
         rows,
         output_dir,
         reference_label="Q/SPECT",
@@ -2617,6 +2700,18 @@ def run_analysis(master_table: Path, output_dir: Path) -> dict[str, Path]:
             "l'activite Q/SPECT ramenee au moment de l'acquisition planaire"
         ),
     )
+    from models import patient_sensitivity_dead_time_comparison as dt_comparison
+
+    dead_time_outputs = dt_comparison.run_dead_time_comparison(
+        rows,
+        output_dir / "7_temps_mort_global",
+        reference_label="Q/SPECT",
+        count_support="crop",
+    )
+    outputs.update(
+        {f"dead_time_{name}": path for name, path in dead_time_outputs.items()}
+    )
+    return outputs
 
 
 def build_parser() -> argparse.ArgumentParser:

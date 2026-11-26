@@ -153,6 +153,33 @@ def test_every_configured_cycle_has_a_planar_directory():
         ("p11", "2026-07__Studies"),
         ("p8", "2026-06__Studies"),
         ("p17", "2026-09__Studies"),
+        ("p17", "2026-10__Studies"),
     }
     for configured in analysis.DATASETS.values():
         assert Path(configured["planar_dir"]).is_dir()
+
+
+def test_xlsx_cycle_selection_does_not_reuse_cycle_one_urine_for_cycle_two():
+    path = Path(analysis.PROJECT_DIR) / "Data/p17/P-017.xlsx"
+    cycle_one = analysis.load_urine_retention_csv(
+        path, worksheet_name="Cycle 1"
+    )
+    assert cycle_one["injection_datetime"].strftime("%Y-%m") == "2026-09"
+    with pytest.raises(ValueError, match="Urine/diaper summary header is missing"):
+        analysis.load_urine_retention_csv(path, worksheet_name="Cycle 2")
+
+
+def test_configured_second_cycle_falls_back_to_image_only_until_urine_exists():
+    september = analysis.configured_urine_source(
+        "p17",
+        "2026-09__Studies",
+        analysis.DATASETS[("p17", "2026-09__Studies")],
+    )
+    october = analysis.configured_urine_source(
+        "p17",
+        "2026-10__Studies",
+        analysis.DATASETS[("p17", "2026-10__Studies")],
+    )
+    assert september[0] == Path(analysis.PROJECT_DIR) / "Data/p17/P-017.xlsx"
+    assert september[1] == "Cycle 1"
+    assert october == (None, None)

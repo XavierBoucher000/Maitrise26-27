@@ -93,6 +93,8 @@ def patient_cycle_dir(
     script: Union[str, Path],
     patient: str | None = None,
     cycle: str | None = None,
+    *,
+    representation: str | None = None,
 ) -> Path:
     """Return the canonical directory for patient-specific artifacts."""
     patient_folder = _patient_folder(
@@ -101,7 +103,14 @@ def patient_cycle_dir(
     cycle_folder = _cycle_folder(
         cycle or os.environ.get("FIG_CYCLE", DEFAULT_CYCLE),
     )
-    return analysis_dir(script) / patient_folder / cycle_folder
+    root = analysis_dir(script)
+    if analysis_name(script) == "dtcf_two_zone_hotspot":
+        representation = representation or "ligne"
+        if representation not in ("ligne", "pixel"):
+            raise ValueError("DTCF hotspot representation must be ligne or pixel")
+    if representation is not None:
+        root = root / representation
+    return root / patient_folder / cycle_folder
 
 
 def shared_dir(script: Union[str, Path]) -> Path:

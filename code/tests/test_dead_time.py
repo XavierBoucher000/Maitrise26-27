@@ -13,6 +13,9 @@ from corrections.dead_time.dead_time import (
     PARALYZABLE_DOMAIN_LIMIT,
     correct_dead_time,
     correct_dead_time_dataframe,
+    fit_dead_time_method_a,
+    fit_dead_time_method_b,
+    wide_spectrum_response,
 )
 from core.planar_processing import average_wide_spectrum_rate
 
@@ -163,3 +166,29 @@ def test_planar_rwo_is_arithmetic_mean_of_raw_detector_rates():
     assert counts_by_view == {"AP": pytest.approx(1000.0), "PA": pytest.approx(600.0)}
     assert rates_by_view == {"AP": pytest.approx(100.0), "PA": pytest.approx(60.0)}
     assert average_rate == pytest.approx(80.0)
+
+
+def test_method_a_and_b_recover_synthetic_calibration_parameters():
+    expected_cf = 9.36
+    expected_tau = 0.632
+    xw = np.asarray([0.2, 0.5, 1.0, 5000.0, 15000.0, 30000.0])
+    activity = xw / 5.0
+    rwo = wide_spectrum_response(xw, expected_cf, expected_tau)
+    rpo = activity * rwo / xw
+
+    method_a = fit_dead_time_method_a(
+        activity,
+        rpo,
+        rwo,
+        low_activity_mask=np.asarray([True, True, True, False, False, False]),
+    )
+    method_b = fit_dead_time_method_b(activity, rpo, rwo)
+
+    assert method_a.calibration_factor_cps_per_mbq == pytest.approx(
+        expected_cf, rel=1e-5
+    )
+    assert method_a.tau_us == pytest.approx(expected_tau, rel=1e-4)
+    assert method_b.calibration_factor_cps_per_mbq == pytest.approx(
+        expected_cf, rel=1e-8
+    )
+    assert method_b.tau_us == pytest.approx(expected_tau, rel=1e-8)

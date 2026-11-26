@@ -8,6 +8,7 @@ questions:
 1. one-point J0 calibration;
 2. descriptive zero-origin sensitivity fitted on J0--J2;
 3. M0--M9 models evaluated with leave-one-patient-out validation.
+7. paired comparison without and with the global dead-time correction.
 
 All targets are urine-derived remaining body activities evaluated at the
 planar acquisition time.  No Q/SPECT activity, CT or ACCT is used to define
@@ -123,7 +124,9 @@ def load_datasets(timepoint_count: int = 3) -> Dict[str, Dict[str, Any]]:
     for spec in ordered_specs:
         if " copy" in str(spec.planar_dir.parent.name).lower():
             raise ValueError(f"Copy imaging directory is not allowed: {spec.planar_dir}")
-        datasets[spec.patient_id] = urine.build_urine_dataset(
+        if spec.key in datasets:
+            raise ValueError(f"Duplicate urine dataset key: {spec.key}")
+        datasets[spec.key] = urine.build_urine_dataset(
             spec, timepoint_count
         )
     return datasets
@@ -219,7 +222,8 @@ def j0_results(
     sensitivities: list[Dict[str, Any]] = []
     intrapatient: list[Dict[str, Any]] = []
     transfer: list[Dict[str, Any]] = []
-    for patient_id, dataset in datasets.items():
+    for dataset_key, dataset in datasets.items():
+        spec = dataset["spec"]
         reference = np.asarray(dataset["reference_activity"], dtype=float)
         for method in J0_METHODS:
             rates = _rates(dataset, method)
@@ -227,8 +231,9 @@ def j0_results(
             predicted = rates / sensitivity
             sensitivities.append(
                 {
-                    "patient_id": patient_id,
-                    "dataset_key": dataset["spec"].key,
+                    "patient_id": spec.patient_id,
+                    "cycle_id": spec.cycle_id,
+                    "dataset_key": dataset_key,
                     "method": method,
                     "method_label": METHOD_LABELS[method],
                     "sensitivity_j0_cps_per_mbq": sensitivity,
@@ -237,7 +242,9 @@ def j0_results(
             for index, record in enumerate(dataset["records"]):
                 intrapatient.append(
                     {
-                        "patient_id": patient_id,
+                        "patient_id": spec.patient_id,
+                        "cycle_id": spec.cycle_id,
+                        "dataset_key": dataset_key,
                         "method": method,
                         "method_label": METHOD_LABELS[method],
                         "timepoint": record["timepoint"],
@@ -252,7 +259,7 @@ def j0_results(
                 )
 
     sensitivity_map = {
-        (row["patient_id"], row["method"]): float(
+        (row["dataset_key"], row["method"]): float(
             row["sensitivity_j0_cps_per_mbq"]
         )
         for row in sensitivities
@@ -265,8 +272,10 @@ def j0_results(
             metric = _activity_metrics(reference, predicted, start=1)
             transfer.append(
                 {
-                    "source_patient": source,
-                    "test_patient": target,
+                    "source_dataset": source,
+                    "test_dataset": target,
+                    "source_patient": datasets[source]["spec"].patient_id,
+                    "test_patient": target_dataset["spec"].patient_id,
                     "direction": f"{source}_to_{target}",
                     "method": method,
                     "method_label": METHOD_LABELS[method],
@@ -287,7 +296,7 @@ def zero_origin_slope(activity: Sequence[float], rates: Sequence[float]) -> floa
 
 def _raw_count_series(
     count_results: Mapping[tuple[str, str], Mapping[str, Any]],
-    patient_id: str,
+    dataset_key: str,
     method: str,
 ) -> np.ndarray:
     if method.endswith("_ap_pa"):
@@ -304,7 +313,7 @@ def _raw_count_series(
         urine.SIMPLE_ALL_AP_PA: "all_four_windows_counts",
         urine.SIMPLE_ALL_GM_PIXEL: "all_four_windows_counts",
     }
-    result = count_results[(patient_id, combination)]
+    result = count_results[(dataset_key, combination)]
     rows = result["rows"][: result["comparison_timepoints"]]
     return np.asarray([row[field_by_method[method]] for row in rows], dtype=float)
 
@@ -316,17 +325,19 @@ def slope_results(
     slopes: list[Dict[str, Any]] = []
     intrapatient: list[Dict[str, Any]] = []
     transfer: list[Dict[str, Any]] = []
-    for patient_id, dataset in datasets.items():
+    for dataset_key, dataset in datasets.items():
+        spec = dataset["spec"]
         reference = np.asarray(dataset["reference_activity"], dtype=float)
         for method in SLOPE_METHODS:
-            counts = _raw_count_series(count_results, patient_id, method)
+            counts = _raw_count_series(count_results, dataset_key, method)
             slope = zero_origin_slope(reference, counts)
             predicted = counts / slope
             metric = _activity_metrics(reference, predicted)
             slopes.append(
                 {
-                    "patient_id": patient_id,
-                    "dataset_key": dataset["spec"].key,
+                    "patient_id": spec.patient_id,
+                    "cycle_id": spec.cycle_id,
+                    "dataset_key": dataset_key,
                     "method": method,
                     "method_label": METHOD_LABELS[method],
                     "slope_counts_per_mbq": slope,
@@ -336,7 +347,9 @@ def slope_results(
             for index, record in enumerate(dataset["records"]):
                 intrapatient.append(
                     {
-                        "patient_id": patient_id,
+                        "patient_id": spec.patient_id,
+                        "cycle_id": spec.cycle_id,
+                        "dataset_key": dataset_key,
                         "method": method,
                         "timepoint": record["timepoint"],
                         "reference_activity_mbq": float(reference[index]),
@@ -349,7 +362,7 @@ def slope_results(
                 )
 
     slope_map = {
-        (row["patient_id"], row["method"]): float(row["slope_counts_per_mbq"])
+        (row["dataset_key"], row["method"]): float(row["slope_counts_per_mbq"])
         for row in slopes
     }
     for source, target in _pair_directions(tuple(datasets)):
@@ -360,8 +373,10 @@ def slope_results(
             predicted = target_counts / slope_map[(source, method)]
             transfer.append(
                 {
-                    "source_patient": source,
-                    "test_patient": target,
+                    "source_dataset": source,
+                    "test_dataset": target,
+                    "source_patient": datasets[source]["spec"].patient_id,
+                    "test_patient": target_dataset["spec"].patient_id,
                     "direction": f"{source}_to_{target}",
                     "method": method,
                     "method_label": METHOD_LABELS[method],
@@ -398,22 +413,31 @@ def _combine_observations(
 def model_results(
     datasets: Mapping[str, Mapping[str, Any]],
 ) -> tuple[list[Dict[str, Any]], list[Dict[str, Any]]]:
-    """Run the shared Q/SPECT/urine model engine with urine targets."""
+    """Run leave-one-patient-out models while retaining every available cycle."""
     metrics: list[Dict[str, Any]] = []
     predictions: list[Dict[str, Any]] = []
-    patient_ids = tuple(datasets)
+    patient_cycles: dict[str, list[str]] = {}
+    for dataset_key, dataset in datasets.items():
+        patient_cycles.setdefault(dataset["spec"].patient_id, []).append(dataset_key)
+    patient_ids = tuple(patient_cycles)
     for mode in urine.MODE_ORDER:
         observations = {
-            patient: datasets[patient]["mode_observations"][mode]
-            for patient in patient_ids
+            dataset_key: dataset["mode_observations"][mode]
+            for dataset_key, dataset in datasets.items()
         }
         for test_patient in patient_ids:
             training_patients = tuple(
                 patient for patient in patient_ids if patient != test_patient
             )
+            training_datasets = tuple(
+                dataset_key
+                for patient in training_patients
+                for dataset_key in patient_cycles[patient]
+            )
+            test_datasets = tuple(patient_cycles[test_patient])
             result = v3.fit_and_evaluate(
-                training_patients,
-                (test_patient,),
+                training_datasets,
+                test_datasets,
                 observations,
                 split_id=f"patient_holdout_{test_patient}",
                 split_type="leave_one_patient_out",
@@ -429,6 +453,8 @@ def model_results(
                         **row,
                         "test_patient": test_patient,
                         "training_patients": "+".join(training_patients),
+                        "training_cycle_count": len(training_datasets),
+                        "test_cycle_count": len(test_datasets),
                         "mare_percent": row.get("activity_mare_percent", math.nan),
                         "bias_percent": row.get("activity_bias_percent", math.nan),
                         "rmse_percent": row.get("activity_rmse_percent", math.nan),
@@ -443,6 +469,8 @@ def model_results(
                         **row,
                         "test_patient": test_patient,
                         "training_patients": "+".join(training_patients),
+                        "training_cycle_count": len(training_datasets),
+                        "test_cycle_count": len(test_datasets),
                         "error_percent": row["activity_error_percent"],
                     }
                 )
@@ -535,22 +563,21 @@ def plot_j0_j2_photopeak_fits(
     for readability, while the annotated slope keeps the analysis unit
     counts/MBq.
     """
-    patient_ids = tuple(datasets)
+    dataset_keys = tuple(datasets)
     fig, axes = plt.subplots(
         1,
-        len(patient_ids),
+        len(dataset_keys),
         figsize=(16.2, 5.0),
         squeeze=False,
         layout="constrained",
     )
-    patient_colors = {"p11": "#1f77b4", "p8": "#d62728", "p17": "#2ca02c"}
-
-    for axis, patient_id in zip(axes[0], patient_ids):
-        dataset = datasets[patient_id]
+    for axis, dataset_key in zip(axes[0], dataset_keys):
+        dataset = datasets[dataset_key]
+        spec = dataset["spec"]
         activity_mbq = np.asarray(dataset["reference_activity"], dtype=float)
         activity_gbq = activity_mbq / 1000.0
         labels = [str(record["timepoint"]) for record in dataset["records"]]
-        result = count_results[(patient_id, combination)]
+        result = count_results[(dataset_key, combination)]
         count_rows = list(result["rows"][: result["comparison_timepoints"]])
         counts = np.asarray(
             [row["photopeak_counts"] for row in count_rows], dtype=float
@@ -558,7 +585,9 @@ def plot_j0_j2_photopeak_fits(
         fit = retention.through_origin_summary(activity_mbq, counts)
         slope = float(fit["slope_counts_per_mbq"])
         r_squared = float(fit["r_squared_zero_origin"])
-        color = patient_colors.get(patient_id, "#444444")
+        color = slope_engine.cycle_color(
+            {"patient_id": spec.patient_id, "cycle_id": spec.cycle_id}
+        )
 
         axis.scatter(
             activity_gbq,
@@ -591,7 +620,9 @@ def plot_j0_j2_photopeak_fits(
             fontsize=10,
             bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.82},
         )
-        axis.set_title(patient_id.upper(), fontsize=12)
+        axis.set_title(
+            f"{spec.patient_id.upper()}\n{spec.cycle_id[:7]}", fontsize=12
+        )
         axis.set_xlabel("Activité corporelle estimée par bilan urinaire (GBq)")
         axis.set_ylabel("Comptes photopeak totaux (millions)")
         axis.grid(True, linestyle="--", alpha=0.25)
@@ -615,24 +646,24 @@ def plot_j0_j2_single_window_fits(
     path: Path,
 ) -> Path:
     """Plot one energy window for all three patients and its J0--J2 fit."""
-    patient_ids = tuple(datasets)
+    dataset_keys = tuple(datasets)
     combination_label = {
         retention.COMBINATION_AP_PA: "AP+PA",
         retention.COMBINATION_GM: "GM pixel",
         retention.COMBINATION_GM_GLOBAL: "GM globale",
     }[combination]
-    patient_colors = {"p11": "#1f77b4", "p8": "#d62728", "p17": "#2ca02c"}
     fig, axes = plt.subplots(
         1,
-        len(patient_ids),
+        len(dataset_keys),
         figsize=(16.2, 5.0),
         squeeze=False,
         layout="constrained",
     )
 
-    for axis, patient_id in zip(axes[0], patient_ids):
-        dataset = datasets[patient_id]
-        result = count_results[(patient_id, combination)]
+    for axis, dataset_key in zip(axes[0], dataset_keys):
+        dataset = datasets[dataset_key]
+        spec = dataset["spec"]
+        result = count_results[(dataset_key, combination)]
         rows = list(result["rows"][: result["comparison_timepoints"]])
         activity_mbq = np.asarray(dataset["reference_activity"], dtype=float)
         activity_gbq = activity_mbq / 1000.0
@@ -641,7 +672,9 @@ def plot_j0_j2_single_window_fits(
         fit = retention.through_origin_summary(activity_mbq, counts)
         slope = float(fit["slope_counts_per_mbq"])
         r_squared = float(fit["r_squared_zero_origin"])
-        color = patient_colors.get(patient_id, "#444444")
+        color = slope_engine.cycle_color(
+            {"patient_id": spec.patient_id, "cycle_id": spec.cycle_id}
+        )
 
         axis.scatter(
             activity_gbq,
@@ -675,7 +708,11 @@ def plot_j0_j2_single_window_fits(
             fontsize=10,
             bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.82},
         )
-        axis.set_title(patient_id.upper(), fontsize=13, fontweight="bold")
+        axis.set_title(
+            f"{spec.patient_id.upper()}\n{spec.cycle_id[:7]}",
+            fontsize=13,
+            fontweight="bold",
+        )
         axis.set_xlabel("Activité corporelle estimée par bilan urinaire (GBq)")
         axis.set_ylabel("Comptes totaux (millions)")
         axis.grid(True, linestyle="--", alpha=0.25)
@@ -697,9 +734,10 @@ def energy_window_slope_rows(
     """Return the J0--J2 zero-origin slope for each individual energy window."""
     rows: list[Dict[str, Any]] = []
     for combination in retention.COMBINATIONS:
-        for patient_id, dataset in datasets.items():
+        for dataset_key, dataset in datasets.items():
+            spec = dataset["spec"]
             reference = np.asarray(dataset["reference_activity"], dtype=float)
-            result = count_results[(patient_id, combination)]
+            result = count_results[(dataset_key, combination)]
             count_rows = list(result["rows"][: result["comparison_timepoints"]])
             for count_field, window_label, _ in ENERGY_WINDOW_FIGURES:
                 counts = np.asarray(
@@ -722,7 +760,9 @@ def energy_window_slope_rows(
                 )
                 rows.append(
                     {
-                        "patient_id": patient_id,
+                        "patient_id": spec.patient_id,
+                        "cycle_id": spec.cycle_id,
+                        "dataset_key": dataset_key,
                         "combination": combination,
                         "window": count_field,
                         "window_label": window_label,
@@ -748,8 +788,9 @@ def plot_energy_window_slopes(
 ) -> Path:
     """Plot patient slopes in four panels, one per individual energy window."""
     selected = [row for row in rows if row["combination"] == combination]
-    patients = list(dict.fromkeys(str(row["patient_id"]) for row in selected))
-    colors = {"p11": "#1f77b4", "p8": "#ff7f0e", "p17": "#2ca02c"}
+    dataset_keys = list(
+        dict.fromkeys(str(row["dataset_key"]) for row in selected)
+    )
     combination_label = {
         retention.COMBINATION_AP_PA: "AP+PA",
         retention.COMBINATION_GM: "GM pixel",
@@ -764,57 +805,64 @@ def plot_energy_window_slopes(
                 next(
                     row["slope_counts_per_mbq"]
                     for row in selected
-                    if row["patient_id"] == patient
+                    if row["dataset_key"] == dataset_key
                     and row["window"] == count_field
                 )
             )
-            for patient in patients
+            for dataset_key in dataset_keys
         ]
         standard_errors = [
             float(
                 next(
                     row["slope_standard_error_counts_per_mbq"]
                     for row in selected
-                    if row["patient_id"] == patient
+                    if row["dataset_key"] == dataset_key
                     and row["window"] == count_field
                 )
             )
-            for patient in patients
+            for dataset_key in dataset_keys
         ]
         r_squared = [
             float(
                 next(
                     row["r_squared_zero_origin"]
                     for row in selected
-                    if row["patient_id"] == patient
+                    if row["dataset_key"] == dataset_key
                     and row["window"] == count_field
                 )
             )
-            for patient in patients
+            for dataset_key in dataset_keys
         ]
         mare = [
             float(
                 next(
                     row["mare_activity_percent"]
                     for row in selected
-                    if row["patient_id"] == patient
+                    if row["dataset_key"] == dataset_key
                     and row["window"] == count_field
                 )
             )
-            for patient in patients
+            for dataset_key in dataset_keys
+        ]
+        examples = [
+            next(row for row in selected if row["dataset_key"] == dataset_key)
+            for dataset_key in dataset_keys
         ]
         bars = axis.bar(
-            np.arange(len(patients), dtype=float),
+            np.arange(len(dataset_keys), dtype=float),
             values,
             width=0.65,
-            color=[colors.get(patient, "#777777") for patient in patients],
+            color=[slope_engine.cycle_color(row) for row in examples],
             yerr=standard_errors,
             capsize=4,
             error_kw={"ecolor": "#222222", "elinewidth": 1.2, "capthick": 1.2},
         )
         axis.set_xticks(
-            np.arange(len(patients), dtype=float),
-            [patient.upper() for patient in patients],
+            np.arange(len(dataset_keys), dtype=float),
+            [
+                f"{row['patient_id'].upper()}\n{str(row['cycle_id'])[:7]}"
+                for row in examples
+            ],
         )
         label_offset = 0.025 * max(values)
         for bar, value, standard_error, r2_value, mare_value in zip(
@@ -947,16 +995,17 @@ def _generate_reference_count_figures(
             result = retention.run_analysis(
                 planar_dir=spec.planar_dir,
                 urine_csv=spec.urine_csv,
+                urine_worksheet_name=spec.worksheet_name,
                 output_dir=target,
                 comparison_timepoints=3,
                 patient_label=str(configured["patient_label"]),
                 cycle_label=str(configured["cycle_label"]),
                 combination=combination,
             )
-            paths[f"{spec.patient_id}_{combination}"] = result["paths"][
+            paths[f"{spec.key}_{combination}"] = result["paths"][
                 "counts_vs_retention_figure"
             ]
-            results[(spec.patient_id, combination)] = result
+            results[(spec.key, combination)] = result
     return paths, results
 
 
@@ -987,20 +1036,32 @@ cps, puis corriges par le facteur global de temps mort. Les noms de fichiers,
 fenetres, supports crop/complet et figures sont identiques entre les cibles
 urinaire et Q/SPECT. Seule la colonne d'activite de reference change. La
 performance intracycle sur les memes trois points est descriptive; les
-transferts cycle vers cycle sont sans reajustement.
-P11-juillet n'est pas inclus dans cette section, car les seules collectes de
-P11 sont rattachees a l'injection du 19 mai 2026. Aucune cible urinaire n'est
-disponible pour l'injection de juin/juillet.
+transferts cycle vers cycle sont sans reajustement. Chaque feuille/classeur est
+associe explicitement a un couple patient-cycle. Un deuxieme cycle est inclus
+seulement si sa feuille contient une table urine/couches et si le mois
+d'injection correspond au dossier d'imagerie. dataset_inventory.csv documente
+chaque inclusion ou exclusion; les donnees de sang seules ne sont jamais
+substituees a une cible urinaire.
 
 3_sensibilite_modeles
 ---------------------
-Pour chaque patient test, M0, M0b et les modeles M1-M9 sont ajustes sur les
-deux autres patients puis verrouilles. M0 est la moyenne des sensibilites;
+Pour chaque patient test, M0, M0b et les modeles M1-M9 sont ajustes sur tous
+les cycles disponibles des autres patients puis verrouilles. Tous les cycles
+du patient test sont exclus ensemble afin d'eviter une fuite intercycle. M0 est
+la moyenne des sensibilites;
 M0b est la pente a l'origine R=S*A sur l'entrainement. La reference J0 utilise
 le premier point du cycle teste et est evaluee seulement sur les points
 suivants. Une figure dediee compare toutes les methodes sur ce meme sous-
 ensemble post-J0. Il s'agit d'une validation leave-one-patient-out pour les
 modeles appris, mais pas pour la reference personnalisee J0.
+
+7_temps_mort_global
+-------------------
+Comparaison appariee du photopeak sans et avec le facteur global de correction
+du temps mort (DTCF). Le support planaire est l'image complete et la combinaison
+est la moyenne geometrique globale sqrt(somme AP * somme PA). Les memes trois
+points, activites urinaires et ajustements a intercept libre sont utilises dans
+les deux scenarios; seul le DTCF change. Les erreurs sont donc descriptives.
 
 Aucun CT, ACCT ni activite Q/SPECT n'est utilise pour definir la cible
 urinaire. Le dossier crop utilise toutefois le Q/SPECT pour definir la
@@ -1021,6 +1082,9 @@ def run_generalized_urine_analysis(
         directory.mkdir(parents=True, exist_ok=True)
 
     datasets = load_datasets(3)
+    inventory_path = _write_csv(
+        output_dir / "dataset_inventory.csv", urine.URINE_DATASET_INVENTORY
+    )
     urine_slope_rows = prepare_urine_reference_rows(datasets)
 
     _remove_legacy_j0_artifacts(section_j0)
@@ -1033,6 +1097,14 @@ def run_generalized_urine_analysis(
             "l'activite corporelle restante derivee des collectes urine/couches "
             "au moment du planaire"
         ),
+    )
+    from models import patient_sensitivity_dead_time_comparison as dt_comparison
+
+    dead_time_outputs = dt_comparison.run_dead_time_comparison(
+        urine_slope_rows,
+        output_dir / "7_temps_mort_global",
+        reference_label="urinaire",
+        count_support="full",
     )
     j0_outputs = {
         name: path
@@ -1090,11 +1162,13 @@ def run_generalized_urine_analysis(
     readme.write_text(build_readme(), encoding="utf-8")
     return {
         "datasets": datasets,
+        "dataset_inventory": inventory_path,
         "count_figures": {},
         "j0_figures": j0_figures,
         "slope_figures": slope_figures,
         "model_figures": model_figures,
         "model_methodology": methodology_path,
+        "dead_time_outputs": dead_time_outputs,
         "output_dir": output_dir,
         "readme": readme,
     }

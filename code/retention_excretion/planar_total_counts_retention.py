@@ -76,30 +76,68 @@ DATASETS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "cycle_label": "cycle de mai 2026",
         "planar_dir": PROJECT_DIR / "Data/p11/2026-05__Studies",
         "urine_csv": PROJECT_DIR / "Data/p11/P-011csv.csv",
+        "urine_worksheet_name": None,
     },
     ("p11", "2026-07__Studies"): {
         "patient_label": "P11",
         "cycle_label": "cycle de juillet 2026",
         "planar_dir": PROJECT_DIR / "Data/p11/2026-07__Studies",
-        "urine_csv": None,
+        "urine_csv": PROJECT_DIR / "Data/p11/P-011.xlsx",
+        "urine_worksheet_name": "Cycle 2",
     },
     ("p8", "2026-06__Studies"): {
         "patient_label": "P8",
         "cycle_label": "cycle de juin 2026",
         "planar_dir": PROJECT_DIR / "Data/p8/2026-06__Studies",
         "urine_csv": PROJECT_DIR / "Data/p8/P-008.csv",
+        "urine_worksheet_name": None,
     },
     ("p17", "2026-09__Studies"): {
         "patient_label": "P17",
         "cycle_label": "cycle de septembre 2026",
         "planar_dir": PROJECT_DIR / "Data/p17/2026-09__Studies",
         "urine_csv": PROJECT_DIR / "Data/p17/P-017.xlsx",
+        "urine_worksheet_name": "Cycle 1",
+    },
+    ("p17", "2026-10__Studies"): {
+        "patient_label": "P17",
+        "cycle_label": "cycle d'octobre 2026",
+        "planar_dir": PROJECT_DIR / "Data/p17/2026-10__Studies",
+        "urine_csv": PROJECT_DIR / "Data/p17/P-017.xlsx",
+        "urine_worksheet_name": "Cycle 2",
     },
 }
 
 EXPECTED_WINDOWS = tuple(planar_processing.ENERGY_ORDER)
 PHOTOPEAK = "Photopeak"
 GENERAL_SCATTER = "Low Energy Scatter"
+
+
+def configured_urine_source(
+    patient_id: str,
+    cycle_id: str,
+    configured: Mapping[str, Any],
+) -> tuple[Optional[Path], Optional[str]]:
+    """Return a valid cycle-specific urine source, otherwise image-only mode.
+
+    A configured workbook sheet may initially contain only blood measurements.
+    It becomes usable automatically once a urine/diaper summary is added, but
+    it is never allowed to borrow the preceding cycle's worksheet.
+    """
+    source = configured.get("urine_csv")
+    worksheet = configured.get("urine_worksheet_name")
+    if source is None:
+        return None, None
+    source_path = Path(source)
+    try:
+        parsed = load_urine_retention_csv(
+            source_path, worksheet_name=worksheet
+        )
+    except (FileNotFoundError, KeyError, TypeError, ValueError):
+        return None, None
+    if parsed["injection_datetime"].strftime("%Y-%m") != str(cycle_id)[:7]:
+        return None, None
+    return source_path, worksheet
 
 
 def _finite_float(value: Any) -> float:
@@ -131,9 +169,20 @@ def _urine_hour_key(text: str) -> Optional[int]:
     return int(match.group(1)) if match else None
 
 
-def _xlsx_rows(path: Path) -> List[List[str]]:
-    """Read cached values from the first worksheet without an Excel dependency."""
+def _xlsx_rows(
+    path: Path, worksheet_name: Optional[str] = None
+) -> List[List[str]]:
+    """Read cached values from one worksheet without an Excel dependency.
+
+    ``worksheet_name`` is intentionally explicit because one patient workbook
+    may contain one sheet per treatment cycle.  Falling back silently to the
+    first sheet would otherwise reuse cycle-1 urine data for a later cycle.
+    """
     namespace = {"x": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+    rel_namespace = {
+        "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+        "p": "http://schemas.openxmlformats.org/package/2006/relationships",
+    }
     with zipfile.ZipFile(path) as archive:
         shared: List[str] = []
         if "xl/sharedStrings.xml" in archive.namelist():
@@ -142,7 +191,41 @@ def _xlsx_rows(path: Path) -> List[List[str]]:
                 "".join(node.text or "" for node in item.findall(".//x:t", namespace))
                 for item in root.findall("x:si", namespace)
             ]
-        sheet = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        workbook = ElementTree.fromstring(archive.read("xl/workbook.xml"))
+        workbook_rels = ElementTree.fromstring(
+            archive.read("xl/_rels/workbook.xml.rels")
+        )
+        targets = {
+            relation.attrib["Id"]: relation.attrib["Target"]
+            for relation in workbook_rels.findall("p:Relationship", rel_namespace)
+        }
+        sheets = workbook.findall(".//x:sheets/x:sheet", namespace)
+        if not sheets:
+            raise ValueError(f"No worksheet found in {path}")
+        selected = sheets[0]
+        if worksheet_name is not None:
+            matches = [
+                item
+                for item in sheets
+                if str(item.attrib.get("name", "")).strip()
+                == str(worksheet_name).strip()
+            ]
+            if len(matches) != 1:
+                available = ", ".join(
+                    repr(item.attrib.get("name", "")) for item in sheets
+                )
+                raise ValueError(
+                    f"Worksheet {worksheet_name!r} not found uniquely in {path}; "
+                    f"available sheets: {available}"
+                )
+            selected = matches[0]
+        relationship_id = selected.attrib[
+            "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+        ]
+        target = targets[relationship_id].lstrip("/")
+        if not target.startswith("xl/"):
+            target = f"xl/{target}"
+        sheet = ElementTree.fromstring(archive.read(target))
 
     sparse: Dict[int, Dict[int, str]] = {}
     maximum_column = 0
@@ -177,9 +260,13 @@ def _xlsx_rows(path: Path) -> List[List[str]]:
     ]
 
 
-def _table_rows(path: Path) -> List[List[str]]:
+def _table_rows(
+    path: Path, worksheet_name: Optional[str] = None
+) -> List[List[str]]:
     if path.suffix.lower() == ".xlsx":
-        return _xlsx_rows(path)
+        return _xlsx_rows(path, worksheet_name=worksheet_name)
+    if worksheet_name is not None:
+        raise ValueError("worksheet_name is only valid for XLSX sources")
     with path.open("r", encoding="utf-8-sig", newline="") as handle:
         return list(csv.reader(handle))
 
@@ -193,7 +280,9 @@ def _spreadsheet_datetime(value: str) -> datetime:
         return datetime(1899, 12, 30) + timedelta(days=serial)
 
 
-def load_urine_retention_csv(csv_path: Path) -> Dict[str, Any]:
+def load_urine_retention_csv(
+    csv_path: Path, worksheet_name: Optional[str] = None
+) -> Dict[str, Any]:
     """Load common urine/diaper fields from a CSV or XLSX source table.
 
     The two spreadsheets contain the same summary table shifted by one column.
@@ -202,7 +291,7 @@ def load_urine_retention_csv(csv_path: Path) -> Dict[str, Any]:
     are intentionally ignored for whole-body retention.
     """
     csv_path = Path(csv_path)
-    rows = _table_rows(csv_path)
+    rows = _table_rows(csv_path, worksheet_name=worksheet_name)
 
     injected_activity_mbq: Optional[float] = None
     half_life_h: Optional[float] = None
@@ -291,6 +380,7 @@ def load_urine_retention_csv(csv_path: Path) -> Dict[str, Any]:
 
     return {
         "source_csv": csv_path,
+        "source_worksheet": worksheet_name,
         "injected_activity_mbq": float(injected_activity_mbq),
         "half_life_h": float(half_life_h),
         "injection_datetime": injection_datetime,
@@ -706,12 +796,15 @@ def through_origin_summary(x: Sequence[float], y: Sequence[float]) -> Dict[str, 
 def analyze_total_counts_retention(
     planar_dir: Path = DEFAULT_PLANAR_DIR,
     urine_csv: Path = DEFAULT_URINE_CSV,
+    urine_worksheet_name: Optional[str] = None,
     comparison_timepoints: int = 3,
     combination: str = DEFAULT_COMBINATION,
     align_pa_to_ap: bool = planar_processing.ALIGN_PA_TO_AP,
 ) -> Dict[str, Any]:
     """Calculate image counts and the decay-consistent urine comparison."""
-    urine_data = load_urine_retention_csv(Path(urine_csv))
+    urine_data = load_urine_retention_csv(
+        Path(urine_csv), worksheet_name=urine_worksheet_name
+    )
     urine_balance = sang_urine.calculate_urine_mass_balance(urine_data)
     rows = extract_raw_planar_count_rows(
         Path(planar_dir),
@@ -1179,6 +1272,7 @@ def write_report(result: Mapping[str, Any], output_path: Path) -> Path:
 def run_analysis(
     planar_dir: Path = DEFAULT_PLANAR_DIR,
     urine_csv: Optional[Path] = DEFAULT_URINE_CSV,
+    urine_worksheet_name: Optional[str] = None,
     output_dir: Path = DEFAULT_OUTPUT_DIR,
     comparison_timepoints: int = 3,
     patient_label: str = "P11",
@@ -1197,6 +1291,7 @@ def run_analysis(
         result = analyze_total_counts_retention(
             planar_dir=planar_dir,
             urine_csv=urine_csv,
+            urine_worksheet_name=urine_worksheet_name,
             comparison_timepoints=comparison_timepoints,
             combination=combination,
             align_pa_to_ap=align_pa_to_ap,
@@ -1205,6 +1300,7 @@ def run_analysis(
     result["cycle_label"] = cycle_label
     result["planar_dir"] = Path(planar_dir)
     result["urine_csv"] = Path(urine_csv) if urine_csv is not None else None
+    result["urine_worksheet_name"] = urine_worksheet_name
     output_dir = Path(output_dir)
     paths = {
         "counts_vs_time_figure": plot_raw_counts_vs_time(
@@ -1245,14 +1341,14 @@ def run_all_datasets(
         cycle_output_dir = figure_layout.patient_cycle_dir(
             __file__, patient_id, cycle_id
         )
+        urine_csv, urine_worksheet_name = configured_urine_source(
+            patient_id, cycle_id, configured
+        )
         for combination in COMBINATIONS:
             results[(patient_id, cycle_id, combination)] = run_analysis(
                 planar_dir=Path(configured["planar_dir"]),
-                urine_csv=(
-                    Path(configured["urine_csv"])
-                    if configured["urine_csv"] is not None
-                    else None
-                ),
+                urine_csv=urine_csv,
+                urine_worksheet_name=urine_worksheet_name,
                 output_dir=cycle_output_dir / combination,
                 comparison_timepoints=comparison_timepoints,
                 patient_label=str(configured["patient_label"]),
@@ -1270,6 +1366,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--cycle-id")
     parser.add_argument("--planar-dir", type=Path)
     parser.add_argument("--urine-csv", type=Path)
+    parser.add_argument("--urine-worksheet")
     parser.add_argument("--without-urine", action="store_true")
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--combination", choices=COMBINATIONS)
@@ -1286,6 +1383,7 @@ def main() -> None:
             args.cycle_id,
             args.planar_dir,
             args.urine_csv,
+            args.urine_worksheet,
             args.output_dir,
             args.combination,
         )
@@ -1301,10 +1399,17 @@ def main() -> None:
             raise ValueError("--planar-dir is required for an unconfigured cycle")
         if args.without_urine:
             urine_csv = None
+            urine_worksheet_name = None
         elif args.urine_csv is not None:
             urine_csv = args.urine_csv
+            urine_worksheet_name = args.urine_worksheet
         else:
-            urine_csv = configured.get("urine_csv")
+            source_config = dict(configured)
+            if args.urine_worksheet is not None:
+                source_config["urine_worksheet_name"] = args.urine_worksheet
+            urine_csv, urine_worksheet_name = configured_urine_source(
+                patient_id, cycle_id, source_config
+            )
         cycle_output_dir = args.output_dir or figure_layout.patient_cycle_dir(
             __file__, patient_id, cycle_id
         )
@@ -1314,6 +1419,7 @@ def main() -> None:
             result = run_analysis(
                 planar_dir=Path(planar_dir),
                 urine_csv=Path(urine_csv) if urine_csv is not None else None,
+                urine_worksheet_name=urine_worksheet_name,
                 output_dir=Path(cycle_output_dir) / combination,
                 comparison_timepoints=args.comparison_timepoints,
                 patient_label=str(

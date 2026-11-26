@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import csv
 import math
+import os
 from datetime import datetime
 from pathlib import Path
 
@@ -44,7 +45,13 @@ from core import qspect_processing
 
 PROJECT_DIR = PROJECT_ROOT
 DEFAULT_OUTPUT_DIR = figure_layout.patient_cycle_dir(__file__)
-DEFAULT_PATIENT_LABEL = "Patient 1"
+_FIG_PATIENT = os.environ.get("FIG_PATIENT")
+_FIG_CYCLE = os.environ.get("FIG_CYCLE")
+DEFAULT_PATIENT_LABEL = (
+    f"{_FIG_PATIENT.upper()} — {_FIG_CYCLE[:7]}"
+    if _FIG_PATIENT and _FIG_CYCLE
+    else (_FIG_PATIENT.upper() if _FIG_PATIENT else "Patient 1")
+)
 LU177_PHYSICAL_HALF_LIFE_H = 159.5
 REFERENCE_CAMERA_SENSITIVITY_CPS_PER_MBQ = (
     planar_processing.CAMERA_SENSITIVITY_CPS_PER_MBQ

@@ -105,6 +105,7 @@ class UrineDatasetSpec:
     label: str
     planar_dir: Path
     urine_csv: Path
+    worksheet_name: str | None = None
 
 
 TRAINING_DATASET = UrineDatasetSpec(
@@ -130,8 +131,95 @@ P17_DATASET = UrineDatasetSpec(
     label="P17 — septembre 2026",
     planar_dir=PROJECT_DIR / "Data/p17/2026-09__Studies",
     urine_csv=PROJECT_DIR / "Data/p17/P-017.xlsx",
+    worksheet_name="Cycle 1",
 )
-URINE_DATASETS = (TRAINING_DATASET, TEST_DATASET, P17_DATASET)
+P11_SECOND_CYCLE_DATASET = UrineDatasetSpec(
+    key="p11_july_urine",
+    patient_id="p11",
+    cycle_id="2026-07__Studies",
+    label="P11 — juillet 2026",
+    planar_dir=PROJECT_DIR / "Data/p11/2026-07__Studies",
+    urine_csv=PROJECT_DIR / "Data/p11/P-011.xlsx",
+    worksheet_name="Cycle 2",
+)
+P17_SECOND_CYCLE_DATASET = UrineDatasetSpec(
+    key="p17_october_urine",
+    patient_id="p17",
+    cycle_id="2026-10__Studies",
+    label="P17 — octobre 2026",
+    planar_dir=PROJECT_DIR / "Data/p17/2026-10__Studies",
+    urine_csv=PROJECT_DIR / "Data/p17/P-017.xlsx",
+    worksheet_name="Cycle 2",
+)
+
+URINE_DATASET_CANDIDATES = (
+    TRAINING_DATASET,
+    P11_SECOND_CYCLE_DATASET,
+    TEST_DATASET,
+    P17_DATASET,
+    P17_SECOND_CYCLE_DATASET,
+)
+
+
+def discover_available_urine_datasets() -> tuple[
+    tuple[UrineDatasetSpec, ...], tuple[dict[str, Any], ...]
+]:
+    """Return cycle-specific urine targets that are actually usable.
+
+    A workbook sheet is accepted only when it contains the injection fields
+    *and* at least one urine/diaper interval.  The injection month must also
+    agree with the imaging-cycle folder.  This prevents a cycle-1 sheet from
+    being reused silently for cycle 2 of the same patient.
+    """
+    available: list[UrineDatasetSpec] = []
+    inventory: list[dict[str, Any]] = []
+    for spec in URINE_DATASET_CANDIDATES:
+        status = "included"
+        reason = "urine target and imaging cycle available"
+        injection_datetime = None
+        try:
+            if not spec.planar_dir.is_dir():
+                raise FileNotFoundError(f"imaging cycle missing: {spec.planar_dir}")
+            if not spec.urine_csv.is_file():
+                raise FileNotFoundError(f"urine source missing: {spec.urine_csv}")
+            parsed = retention.load_urine_retention_csv(
+                spec.urine_csv, worksheet_name=spec.worksheet_name
+            )
+            injection_datetime = parsed["injection_datetime"]
+            expected_month = spec.cycle_id[:7]
+            actual_month = injection_datetime.strftime("%Y-%m")
+            if actual_month != expected_month:
+                raise ValueError(
+                    f"injection month {actual_month} does not match cycle {expected_month}"
+                )
+        except (FileNotFoundError, KeyError, TypeError, ValueError) as error:
+            status = "excluded"
+            source_part = (
+                ""
+                if spec.worksheet_name is None
+                else f" [worksheet={spec.worksheet_name}]"
+            )
+            reason = f"{error}{source_part}"
+        else:
+            available.append(spec)
+        inventory.append(
+            {
+                "dataset_key": spec.key,
+                "patient_id": spec.patient_id,
+                "cycle_id": spec.cycle_id,
+                "urine_source": str(spec.urine_csv),
+                "worksheet_name": spec.worksheet_name or "",
+                "injection_datetime": (
+                    "" if injection_datetime is None else injection_datetime.isoformat()
+                ),
+                "status": status,
+                "reason": reason,
+            }
+        )
+    return tuple(available), tuple(inventory)
+
+
+URINE_DATASETS, URINE_DATASET_INVENTORY = discover_available_urine_datasets()
 
 
 # Only full-image modes are retained.  Crop modes from v3 depend on Q/SPECT
@@ -591,6 +679,7 @@ def build_urine_dataset(
     result = retention.analyze_total_counts_retention(
         planar_dir=spec.planar_dir,
         urine_csv=spec.urine_csv,
+        urine_worksheet_name=spec.worksheet_name,
         comparison_timepoints=timepoint_count,
     )
     rows = list(result["rows"][:timepoint_count])

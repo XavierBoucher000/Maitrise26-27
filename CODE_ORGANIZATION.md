@@ -38,6 +38,7 @@ source unique pour le routage des figures et l’exécution multi-patient.
 | `corrections/scatter` | `corrections/scatter/plot_attenuation_windows.py` | `active` | Contrôle des fenêtres d’énergie |  |
 | `corrections/scatter` | `corrections/scatter/plot_177lu_spectrum_windows.py` | `active` | Schéma des fenêtres Lu-177 |  |
 | `corrections/dead_time` | `corrections/dead_time/generate_planar_dead_time_report.py` | `active` | Rapport des taux et du temps mort |  |
+| `corrections/dead_time` | `corrections/dead_time/explore_wide_spectrum_ratios.py` | `exploratory` | Ratios large spectre et indices de gabarit |  |
 | `crop_alignment` | `crop_alignment/planar_qspect_profile_crop.py` | `active` | Crop planaire par profils Q/SPECT |  |
 | `crop_alignment` | `crop_alignment/compare_crop_methods.py` | `active` | Comparaison fixe/profil |  |
 | `crop_alignment` | `crop_alignment/compare_ap_pa_alignment_options.py` | `active` | Orientation AP/PA |  |
@@ -51,6 +52,7 @@ source unique pour le routage des figures et l’exécution multi-patient.
 | `models` | `models/patient_sensitivity_qspect_slopes.py` | `active` | Sensibilités et pentes avec cible Q/SPECT |  |
 | `models` | `models/patient_sensitivity_urine_generalized.py` | `active` | Sensibilités et pentes avec cible urinaire |  |
 | `models` | `models/patient_sensitivity_reference_comparison.py` | `active` | Comparaison urine/Q/SPECT |  |
+| `models` | `models/patient_sensitivity_dead_time_comparison.py` | `active` | Ablation avec/sans temps mort global |  |
 | `models/tests_exploratoires` | `models/exploratory/patient_sensitivity_qspect_all_timepoints_test.py` | `exploratory` | Test Q/SPECT avec tous les timepoints |  |
 | `models/legacy_dependencies` | `models/legacy/attenuation_window_model.py` | `legacy_dependency` | Ancien modèle par fenêtres | patient_sensitivity_multicycle_v3 — Encore importé par attenuation_global_model_v2. |
 | `models/legacy_dependencies` | `models/legacy/attenuation_global_model_v2.py` | `legacy_dependency` | Ancien modèle global v2 | patient_sensitivity_multicycle_v3 — Encore importé par le moteur v3. |

@@ -64,6 +64,52 @@ def _first_dicom(series_dir: Path) -> Optional[Path]:
     return next(iter(sorted(series_dir.glob("*.dcm"))), None)
 
 
+def _empty_qspect_export_details(root_dir: Path) -> List[Dict[str, object]]:
+    """Return declared Q/SPECT exports whose series directory is empty.
+
+    MIM exports can create the ``...WB.QSPECT.DayX_n232__...`` directory even
+    when none of its DICOM instances were downloaded.  Such a directory must
+    be reported as an incomplete timepoint instead of being silently ignored.
+    """
+    details: List[Dict[str, object]] = []
+    if not root_dir.exists():
+        return details
+    for series_dir in sorted(root_dir.iterdir()):
+        if not series_dir.is_dir() or _first_dicom(series_dir) is not None:
+            continue
+        qspect_match = re.search(r"WB[ ._]+QSPECT", series_dir.name, re.IGNORECASE)
+        if qspect_match is None:
+            continue
+        label_match = re.search(
+            r"WB[ ._]+QSPECT[ ._]+(Day\s*\d+)",
+            series_dir.name,
+            re.IGNORECASE,
+        )
+        expected_match = re.search(r"_n(\d+)__", series_dir.name)
+        label = (
+            re.sub(r"\s+", "", label_match.group(1)).title()
+            if label_match is not None
+            else series_dir.name
+        )
+        details.append(
+            {
+                "label": label,
+                "actual_files": 0,
+                "expected_files": (
+                    None if expected_match is None else int(expected_match.group(1))
+                ),
+                "complete": False,
+            }
+        )
+    return details
+
+
+def _qspect_day_key(label: object) -> Optional[str]:
+    """Return a normalized ``dayN`` key when a Q/SPECT label contains one."""
+    match = re.search(r"Day\s*(\d+)", str(label), re.IGNORECASE)
+    return None if match is None else f"day{int(match.group(1))}"
+
+
 def cycle_inventory(dataset: CycleDataset) -> Dict[str, object]:
     """Summarize primary planar and quantitative Q/SPECT availability."""
     planar_count = 0
@@ -123,6 +169,20 @@ def cycle_inventory(dataset: CycleDataset) -> Dict[str, object]:
                     "complete": complete,
                 }
             )
+        complete_day_keys = {
+            key
+            for detail in qspect_details
+            if detail["complete"]
+            for key in [_qspect_day_key(detail["label"])]
+            if key is not None
+        }
+        empty_exports = [
+            detail
+            for detail in _empty_qspect_export_details(dataset.qspect_dir)
+            if _qspect_day_key(detail["label"]) not in complete_day_keys
+        ]
+        qspect_incomplete += len(empty_exports)
+        qspect_details.extend(empty_exports)
 
     return {
         "patient": dataset.patient,
