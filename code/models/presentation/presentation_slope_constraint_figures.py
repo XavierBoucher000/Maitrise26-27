@@ -19,12 +19,13 @@ import matplotlib.pyplot as plt
 from matplotlib.patches import Patch
 import numpy as np
 
+from core import figure_layout
 import models.patient_sensitivity_qspect_slopes as slopes
 import models.legacy.patient_sensitivity_urine_target as urine
 
 
 PROJECT_DIR = PROJECT_ROOT
-OUTPUT_DIR = PROJECT_DIR / "fig/models/presentation_summary"
+OUTPUT_DIR = figure_layout.analysis_dir("presentation_summary")
 SELECTED_OUTPUT_DIR = OUTPUT_DIR / "intercept_libre"
 SELECTED_J0_OUTPUT_DIR = OUTPUT_DIR / "ancrage_J0"
 URINE_DECAY_DETAIL_DIR = OUTPUT_DIR / "11_detail_decroissance_par_recolte"
@@ -40,13 +41,13 @@ REFERENCES = {
     "urine": {
         "label": "Urine — image complète",
         "activity_label": "Activité corporelle estimée par bilan urinaire (GBq)",
-        "root": PROJECT_DIR / "fig/models/patient_sensitivity_urine_target",
+        "root": figure_layout.analysis_dir("patient_sensitivity_urine_target"),
         "support": "complet",
     },
     "qspect": {
         "label": "Q/SPECT — crop",
         "activity_label": "Activité Q/SPECT dans le crop (GBq)",
-        "root": PROJECT_DIR / "fig/models/patient_sensitivity_qspect_slopes/shared",
+        "root": figure_layout.shared_dir("patient_sensitivity_qspect_slopes"),
         "support": "crop",
     },
 }

@@ -89,8 +89,18 @@ Lancer ensuite les modules avec `python -m`:
 - toutes les figures: `python -m admin.run_all_patient_figures`;
 - modèle Q/SPECT: `python -m models.patient_sensitivity_generalized`;
 - pentes Q/SPECT: `python -m models.patient_sensitivity_qspect_slopes`;
+- modèles urine seulement: `python -m models.patient_sensitivity_urine_generalized --models-only`;
 - rétention urinaire: `python -m retention_excretion.planar_total_counts_retention`;
 - rapport de temps mort: `python -m corrections.dead_time.generate_planar_dead_time_report`.
+
+Dans `fig/models/`, les analyses sont classées par référence :
+
+- `qspect_uniquement/` : analyses de sensibilité et validation ciblant seulement le Q/SPECT.
+- `urine_et_qspect/qspect/` et `urine_et_qspect/urine/` : analyses parallèles,
+  avec les mêmes sections numérotées (J0, pentes, modèles, etc.).
+- `urine_et_qspect/comparaison_directe/` : figures et synthèses qui rapprochent
+  les deux références.
+- `exploratoire/` : modèles d’atténuation CT et analyses de ratios/gabarit.
 
 ## Candidats à l’archivage
 

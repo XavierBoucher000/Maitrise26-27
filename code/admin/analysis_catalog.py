@@ -17,6 +17,32 @@ STATUS_ARCHIVE_CANDIDATE = "archive_candidate"
 STATUS_PRESENTATION = "presentation"
 STATUS_ORCHESTRATION = "orchestration"
 
+# Published figure groups are independent of the Python package layout.
+MODEL_QSPECT_ONLY = ("models", "qspect_uniquement")
+MODEL_PAIRED = ("models", "urine_et_qspect")
+MODEL_COMPARISON = (*MODEL_PAIRED, "comparaison_directe")
+MODEL_EXPLORATORY = ("models", "exploratoire")
+MODEL_FIGURE_GROUPS = {
+    "patient_effective_sensitivity": MODEL_QSPECT_ONLY,
+    "patient_sensitivity_feature_test": MODEL_QSPECT_ONLY,
+    "patient_sensitivity_feature_test_v2": MODEL_QSPECT_ONLY,
+    "patient_sensitivity_multicycle_v3": MODEL_QSPECT_ONLY,
+    "patient_sensitivity_generalized": MODEL_QSPECT_ONLY,
+    "model_variable_six_mode_analysis": MODEL_QSPECT_ONLY,
+    "patient_sensitivity_qspect_slopes": MODEL_PAIRED,
+    "patient_sensitivity_qspect_all_timepoints_test": MODEL_PAIRED,
+    "patient_sensitivity_urine_target": MODEL_PAIRED,
+    "patient_sensitivity_urine_generalized": MODEL_PAIRED,
+    "patient_sensitivity_reference_comparison": MODEL_COMPARISON,
+    "patient_sensitivity_dead_time_comparison": MODEL_COMPARISON,
+    "presentation_summary": MODEL_COMPARISON,
+    "presentation_model_figures": MODEL_COMPARISON,
+    "presentation_slope_constraint_figures": MODEL_COMPARISON,
+    "attenuation_window_model": MODEL_EXPLORATORY,
+    "attenuation_global_model_v2": MODEL_EXPLORATORY,
+    "explore_wide_spectrum_ratios": MODEL_EXPLORATORY,
+}
+
 
 @dataclass(frozen=True)
 class AnalysisSpec:
@@ -46,8 +72,9 @@ def _spec(
 ) -> AnalysisSpec:
     if category[0] in {"core", "admin"}:
         figure_category = None
-    elif category[0] in {"models", "retention_excretion"}:
-        # Logical subgroups do not change the established figure paths.
+    elif category[0] == "models":
+        figure_category = MODEL_FIGURE_GROUPS.get(name, ("models",))
+    elif category[0] == "retention_excretion":
         figure_category = (category[0],)
     else:
         figure_category = category
@@ -210,6 +237,7 @@ FIGURE_CATEGORY_BY_NAME = {
 }
 FIGURE_CATEGORY_BY_NAME.update(
     {
+        **MODEL_FIGURE_GROUPS,
         # Historical names retained for stable output paths.
         "metadonne": ("quality_control",),
         "metadonné": ("quality_control",),

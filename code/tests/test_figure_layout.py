@@ -35,6 +35,23 @@ def test_known_analysis_is_routed_to_scientific_category():
     )
 
 
+def test_qspect_only_and_mirrored_reference_outputs_have_distinct_roots():
+    models = figure_layout.FIG_ROOT / "models"
+    paired = models / "urine_et_qspect"
+    assert figure_layout.shared_dir("patient_sensitivity_qspect_slopes") == paired / "qspect"
+    assert figure_layout.analysis_dir("patient_sensitivity_urine_target") == paired / "urine"
+    assert figure_layout.analysis_dir("patient_sensitivity_urine_generalized") == paired / "urine"
+    assert figure_layout.shared_dir("patient_sensitivity_generalized") == (
+        models / "qspect_uniquement" / "patient_sensitivity_generalized" / "shared"
+    )
+    assert figure_layout.analysis_dir("presentation_model_figures") == (
+        paired / "comparaison_directe" / "presentation_summary"
+    )
+    assert figure_layout.analysis_dir("explore_wide_spectrum_ratios") == (
+        models / "exploratoire" / "explore_wide_spectrum_ratios"
+    )
+
+
 @pytest.mark.parametrize("value", ["patient", "patient_x", "subject11"])
 def test_invalid_patient_identifier_is_rejected(value):
     with pytest.raises(ValueError):

@@ -19,11 +19,11 @@ from models.presentation import presentation_slope_constraint_figures
 
 
 PROJECT_DIR = PROJECT_ROOT
-OUTPUT_DIR = PROJECT_DIR / "fig/models/presentation_summary"
-QSPECT_DIR = PROJECT_DIR / "fig/models/patient_sensitivity_generalized/shared"
+OUTPUT_DIR = figure_layout.analysis_dir("presentation_summary")
+QSPECT_DIR = figure_layout.shared_dir("patient_sensitivity_generalized")
 URINE_SLOPE_DIR = (
-    PROJECT_DIR
-    / "fig/models/patient_sensitivity_urine_target/2_sensibilite_J0_J2/complet"
+    figure_layout.analysis_dir("patient_sensitivity_urine_target")
+    / "2_sensibilite_J0_J2" / "complet"
 )
 
 PATIENT_ORDER = figure_layout.PATIENT_ORDER

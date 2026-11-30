@@ -52,6 +52,13 @@ def patient_cycle_sort_key(patient: str, cycle: str) -> tuple[int, str, str]:
 # remains a stable and unambiguous leaf directory.  Unknown analyses go under
 # ``other`` instead of silently recreating folders at the root of ``fig``.
 ANALYSIS_CATEGORIES = FIGURE_CATEGORY_BY_NAME
+MODEL_OUTPUT_ALIASES = {
+    "patient_sensitivity_qspect_slopes": "qspect",
+    "patient_sensitivity_urine_generalized": "urine",
+    "patient_sensitivity_urine_target": "urine",
+    "presentation_model_figures": "presentation_summary",
+    "presentation_slope_constraint_figures": "presentation_summary",
+}
 
 
 def _patient_folder(value: str) -> str:
@@ -86,7 +93,7 @@ def analysis_category(script: Union[str, Path]) -> tuple[str, ...]:
 def analysis_dir(script: Union[str, Path]) -> Path:
     """Return the canonical root directory for one analysis."""
     name = analysis_name(script)
-    return FIG_ROOT.joinpath(*analysis_category(script), name)
+    return FIG_ROOT.joinpath(*analysis_category(script), MODEL_OUTPUT_ALIASES.get(name, name))
 
 
 def patient_cycle_dir(
@@ -115,4 +122,7 @@ def patient_cycle_dir(
 
 def shared_dir(script: Union[str, Path]) -> Path:
     """Return the canonical directory for non-patient-specific artifacts."""
+    if analysis_name(script) == "patient_sensitivity_qspect_slopes":
+        # Sibling of the urine sections, with the same numbered directory layout.
+        return analysis_dir(script)
     return analysis_dir(script) / "shared"

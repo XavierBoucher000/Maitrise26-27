@@ -22,8 +22,7 @@ import models.patient_sensitivity_qspect_slopes as slopes
 
 PROJECT_DIR = PROJECT_ROOT
 OUTPUT_DIR = (
-    PROJECT_DIR
-    / "fig/models/patient_sensitivity_qspect_slopes/shared/test_tous_timepoints"
+    slopes.DEFAULT_OUTPUT_DIR / "test_tous_timepoints"
 )
 DATASET_ORDER = (
     "p11_2026_05_studies",

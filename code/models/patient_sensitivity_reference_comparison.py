@@ -30,12 +30,11 @@ import models.patient_sensitivity_qspect_slopes as slopes
 PROJECT_DIR = PROJECT_ROOT
 DEFAULT_OUTPUT_DIR = figure_layout.shared_dir(__file__)
 DEFAULT_URINE_DIR = (
-    PROJECT_DIR
-    / "fig/models/patient_sensitivity_urine_target/2_sensibilite_J0_J2/complet"
+    figure_layout.analysis_dir("patient_sensitivity_urine_target")
+    / "2_sensibilite_J0_J2" / "complet"
 )
 DEFAULT_QSPECT_DIR = (
-    PROJECT_DIR
-    / "fig/models/patient_sensitivity_qspect_slopes/shared/2_sensibilite_J0_J2/crop"
+    slopes.DEFAULT_OUTPUT_DIR / "2_sensibilite_J0_J2" / "crop"
 )
 COMBINATION = "GM_globale"
 WINDOW = "photopeak"
