@@ -881,6 +881,7 @@ def analyze_cycle(
     metadata_path: Path | None = fov_mapping.DEFAULT_DTCF_METADATA_PATH,
     smoothing_sigma_rows: float = 3.0,
     hotspot_quantile: float = 0.90,
+    include_planar_rate_metadata: bool = False,
 ) -> dict[str, Any]:
     """Run the independent two-zone hotspot analysis for one cycle."""
     fov_result = fov_mapping.analyze_cycle(
@@ -915,10 +916,23 @@ def analyze_cycle(
                 }
             )
             continue
-        wide_profile = wide_spectrum_row_profile(
-            candidates[0]["images"], smoothing_sigma_rows=smoothing_sigma_rows
-        )
-        wide_image = wide_spectrum_planar_image(candidates[0]["images"])
+        images = candidates[0]["images"]
+        rate_metadata = {}
+        if include_planar_rate_metadata:
+            try:
+                duration = planar_processing.acquisition_duration_seconds(images)
+                rate, _, _ = planar_processing.average_wide_spectrum_rate(images, duration)
+                timing = planar_processing.planar_timing_from_dicom(images)
+            except ValueError as error:
+                qc_rows.append({
+                    "patient_id": patient_id, "cycle_id": cycle_id,
+                    "timepoint": timepoint["label"], "study_date": date,
+                    "status": "invalid_planar_rate_metadata", "detail": str(error),
+                })
+                continue
+            rate_metadata = {"global_rwo_mean_cps": rate, "local_dwell_time_s": timing.local_dwell_time_s}
+        wide_profile = wide_spectrum_row_profile(images, smoothing_sigma_rows=smoothing_sigma_rows)
+        wide_image = wide_spectrum_planar_image(images)
         estimate = estimate_two_zone_dtcf(
             wide_profile,
             timepoint["planar_image"],
@@ -942,6 +956,7 @@ def analyze_cycle(
             **timepoint,
             **estimate,
             **full_estimate,
+            **rate_metadata,
             "wide_profile": wide_profile,
             "wide_spectrum_image": wide_image,
         }

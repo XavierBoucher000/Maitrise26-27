@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import os
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -126,6 +127,7 @@ def estimate_scan(
     return {
         "heads": heads, "centers": centers, "rows_mm": (np.arange(nrows) + 0.5) * row_mm,
         "observed": observed, "corrected": corrected, "timing": timing,
+        "primary_by_head": {"AP": ap, "PA": pa},
         "pixel_spacing_mm": (row_mm, column_mm),
         "global_factor": np.sqrt(heads["AP"]["global_dtcf"] * heads["PA"]["global_dtcf"]),
     }
@@ -138,6 +140,7 @@ def _gain(observed: np.ndarray, corrected: np.ndarray) -> float:
 
 def analyze_cycle(planar_dir: Path, qspect_dir: Path | None, patient: str, cycle: str,
                   *, aperture_mm: float, tau_us: float, offset_mm: float,
+                  wide_image_builder: Callable | None = None,
                   ) -> tuple[list[dict], list[str]]:
     """Compute all planar profiles first; attach Q/SPECT comparisons by date only."""
     scans = [(dicom_loader.scan_datetime(scan), scan) for scan in ac.sorted_planar_scans(planar_dir)]
@@ -158,6 +161,11 @@ def analyze_cycle(planar_dir: Path, qspect_dir: Path | None, patient: str, cycle
         except (ValueError, RuntimeError) as error:
             qc.append(f"{label} ({time:%Y-%m-%d}) : {error}")
             continue
+        if wide_image_builder is not None:
+            try:
+                row["wide_spectrum_image"] = wide_image_builder(scan["images"])
+            except ValueError as error:
+                qc.append(f"{label} ({time:%Y-%m-%d}) : masque chaud indisponible : {error}")
         results.append({**row, "label": label, "date": time.date()})
     if qspect_dir is not None:
         try:

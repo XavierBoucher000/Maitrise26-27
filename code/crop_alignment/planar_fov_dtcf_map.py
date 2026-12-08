@@ -25,6 +25,7 @@ estimated from the planar data.
 
 from __future__ import annotations
 
+import argparse
 import csv
 from dataclasses import dataclass
 from datetime import datetime
@@ -83,6 +84,15 @@ SHARED_GLOBAL_COMPARISON_FIGURE_PATH = SHARED_OUTPUT_DIR / "04_dtcf_fov_vs_globa
 SHARED_FACTOR_TABLE_CSV_PATH = SHARED_OUTPUT_DIR / "dtcf_factors_all_patient_cycles.csv"
 SHARED_CONTRIBUTION_CSV_PATH = SHARED_OUTPUT_DIR / "dtcf_fov_contributions_all_patient_cycles.csv"
 SHARED_GLOBAL_COMPARISON_CSV_PATH = SHARED_OUTPUT_DIR / "dtcf_fov_vs_global.csv"
+PIXEL_COMPARISON_CSV_PATH = (
+    SHARED_OUTPUT_DIR.parent.parent / "dtcf_two_zone_hotspot" / "shared" / "comparaison_dtcf_ligne_pixel.csv"
+)
+SHARED_METHOD_STYLES = (
+    ("global", "Global", ""),
+    ("fov", "Siemens par FOV", ""),
+    ("pixel_continu", "Pixel · continu", "///"),
+    ("pixel_deux_zones", "Pixel · deux zones", "xx"),
+)
 GLOBAL_DEAD_TIME_CSV_PATH = (
     FIG_ROOT
     / "corrections"
@@ -844,6 +854,7 @@ def analyze_cycle(
             {
                 "label": label,
                 "study_date": date,
+                "qspect_acquisition_datetime": qspect.get("acquisition_datetime"),
                 "planar_image": planar_image,
                 "qspect_image": qspect_image,
                 "crop_top": crop_top,
@@ -1755,6 +1766,255 @@ def plot_global_fov_comparison(
     return output_path
 
 
+def build_four_method_rows(
+    global_fov_rows: Sequence[Mapping[str, Any]],
+    fov_rows: Sequence[Mapping[str, Any]],
+    pixel_rows: Sequence[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """Join by patient, cycle and acquisition date, with the original FOV gain as a cross-check."""
+    def key(row: Mapping[str, Any]) -> tuple[str, str, str]:
+        return normalize_patient_id(row["patient_id"]), str(row["cycle_id"]), str(row["study_date"])
+
+    def index(rows, field):
+        indexed = {}
+        for row in rows:
+            row_key = (*key(row), str(row[field]))
+            if row_key in indexed:
+                raise ValueError(f"Duplicate DTCF result for {row_key}")
+            indexed[row_key] = row
+        return indexed
+
+    fovs = index(fov_rows, "scan_index")
+    pixels = index(pixel_rows, "method")
+    output = []
+    seen = set()
+    for row in global_fov_rows:
+        acquisition = key(row)
+        if acquisition in seen:
+            raise ValueError(f"Duplicate global/FOV DTCF for {acquisition}")
+        seen.add(acquisition)
+        variants = [pixels.get((*acquisition, name)) for name in ("continu", "pic", "plancher")]
+        scans = [fovs.get((*acquisition, str(i))) for i in (1, 2, 3)]
+        if any(item is None for item in (*variants, *scans)):
+            continue
+        fov_gain = float(row["fov_count_increase_percent"])
+        if not all(np.isclose(float(item["gain_siemens_pct"]), fov_gain, atol=1e-6, rtol=0)
+                   and np.isclose(float(item["observed_counts"]), float(variants[0]["observed_counts"]))
+                   for item in variants):
+            raise ValueError(f"FOV gain or planar reference mismatch for {acquisition}")
+        output.append({
+            **row,
+            **{f"scan{i}_dtcf": float(item["dtcf"]) for i, item in enumerate(scans, 1)},
+            "pixel_continu_count_increase_percent": float(variants[0]["gain_pixel_pct"]),
+            "pixel_deux_zones_count_increase_percent": float(variants[1]["gain_pixel_pct"]),
+            "pixel_deux_zones_plancher_count_increase_percent": float(variants[2]["gain_pixel_pct"]),
+            "pixel_deux_zones_variant": "pic",
+        })
+    return output
+
+
+def _four_method_gain(row: Mapping[str, Any], method: str) -> float:
+    return float(row[f"{method}_count_increase_percent"])
+
+
+def _day_fr(row: Mapping[str, Any]) -> str:
+    return str(row["timepoint"]).replace("Day", "J", 1)
+
+
+def plot_four_method_comparison(rows: Sequence[Mapping[str, Any]], output_path: Path) -> Path:
+    groups = _cycle_groups(rows)
+    fig, axis = plt.subplots(figsize=(max(15, 0.8 * len(rows) + 2.5), 6.0))
+    positions, labels = [], []
+    cursor = 0.0
+    width = 0.20
+    for key, group_rows in groups:
+        group_rows = sorted(group_rows, key=lambda row: row["study_date"])
+        x = cursor + np.arange(len(group_rows), dtype=float)
+        if cursor:
+            axis.axvline(cursor - 0.9, color="#BBBBBB", linewidth=0.8)
+        color = CYCLE_COLORS.get(key, "#777777")
+        for i, (method, _, hatch) in enumerate(SHARED_METHOD_STYLES):
+            face = ("#BDBDBD" if method == "global" else
+                    color if method == "fov" else "white")
+            axis.bar(
+                x + (i - 1.5) * width,
+                [_four_method_gain(row, method) for row in group_rows],
+                width=width, color=face, edgecolor="#444444" if not hatch else color,
+                hatch=hatch, linewidth=0.9, zorder=3,
+            )
+        positions.extend(x)
+        labels.extend(_day_fr(row) for row in group_rows)
+        axis.text(
+            float(np.mean(x)), -0.16, group_rows[0]["cycle_label"],
+            transform=axis.get_xaxis_transform(), ha="center", va="top",
+            fontsize=12, fontweight="bold",
+        )
+        cursor = x[-1] + 1.8
+    axis.set_xticks(positions, labels, fontsize=12)
+    axis.set_ylabel("Gain de comptes après TEW (%)", fontsize=15)
+    axis.tick_params(axis="y", labelsize=13)
+    axis.set_ylim(bottom=0)
+    axis.grid(axis="y", linestyle="--", alpha=0.25)
+    axis.spines[["top", "right"]].set_visible(False)
+    fig.suptitle("Effet de quatre corrections du temps mort sur les comptes", fontsize=21, fontweight="bold")
+    fig.legend(handles=[
+        Patch(facecolor="#BDBDBD" if field == "global" else "#666666" if field == "fov" else "white",
+              edgecolor="#444444", hatch=hatch, label=label)
+        for field, label, hatch in SHARED_METHOD_STYLES
+    ], loc="upper center", bbox_to_anchor=(0.5, 0.91), ncol=4, frameon=False, fontsize=12)
+    fig.subplots_adjust(left=0.08, right=0.985, top=0.81, bottom=0.23)
+    fig.savefig(output_path, dpi=300, bbox_inches="tight", facecolor="white")
+    plt.close(fig)
+    return output_path
+
+
+def plot_four_method_table(rows: Sequence[Mapping[str, Any]], output_path: Path) -> Path:
+    data, colors = [], []
+    for key, group_rows in _cycle_groups(rows):
+        for i, row in enumerate(sorted(group_rows, key=lambda row: row["study_date"])):
+            data.append([
+                row["cycle_label"] if i == 0 else "",
+                _day_fr(row),
+                *(f"{row[f'scan{scan}_dtcf']:.3f}".replace(".", ",") for scan in (1, 2, 3)),
+                *(f"{1 + _four_method_gain(row, method) / 100:.4f}".replace(".", ",")
+                  for method, _, _ in SHARED_METHOD_STYLES),
+            ])
+            colors.append(CYCLE_COLORS.get(key, "#777777"))
+    return _draw_method_table(
+        data, colors, output_path,
+        headers=[
+            "Patient–cycle", "Jour", "Scan 1\nsupérieur", "Scan 2\ncentral", "Scan 3\ninférieur",
+            "Global", "Siemens par FOV\n(effectif)", "Pixel\ncontinu", "Pixel\ndeux zones",
+        ],
+        widths=[0.19, 0.06, 0.10, 0.10, 0.10, 0.09, 0.14, 0.11, 0.11],
+        title="Facteurs DTCF par scan et par méthode",
+    )
+
+
+def _draw_method_table(
+    data: list[list[str]], colors: list[str], output_path: Path, *,
+    headers: list[str], widths: list[float], title: str,
+) -> Path:
+    fig, axis = plt.subplots(figsize=(14 if len(headers) == 6 else 15,
+                                     max(4.0, 0.43 * len(data) + 1.15)))
+    axis.axis("off")
+    table = axis.table(
+        cellText=data, colLabels=headers,
+        cellLoc="center", colLoc="center", bbox=[0, 0, 1, 0.94],
+        colWidths=widths,
+    )
+    table.auto_set_font_size(False)
+    table.set_fontsize(12)
+    for (i, j), cell in table.get_celld().items():
+        cell.set_linewidth(0.7)
+        if i == 0:
+            cell.set_facecolor("#E6E6E6")
+            cell.set_text_props(weight="bold", color="#111111")
+        elif j == 0:
+            cell.set_facecolor(colors[i - 1])
+            cell.set_text_props(weight="bold", color="white")
+        else:
+            cell.set_facecolor("#F8F8F8")
+    axis.set_title(title, fontsize=21, fontweight="bold", pad=10)
+    fig.tight_layout()
+    fig.savefig(output_path, dpi=300, bbox_inches="tight", facecolor="white")
+    plt.close(fig)
+    return output_path
+
+
+def build_method_fov_factor_rows(
+    comparison_rows: Sequence[Mapping[str, Any]], pixel_root: Path,
+) -> list[dict[str, Any]]:
+    """Use the measured count-weighted pixel means, not the whole-crop gains."""
+    output = []
+    expected = {(scan, method) for scan in (1, 2, 3) for method in ("continu", "pic", "plancher")}
+    for key, rows in _cycle_groups(comparison_rows):
+        controls: dict[str, dict[tuple[int, str], Mapping[str, Any]]] = {}
+        for row in _read_csv_rows(pixel_root / key[0] / key[1] / "controle_dtcf_par_fov.csv"):
+            item = int(row["fov"]), row["method"]
+            if item not in expected:
+                continue
+            date_controls = controls.setdefault(row["study_date"], {})
+            if item in date_controls:
+                raise ValueError(f"Duplicate pixel FOV control for {key}/{row['study_date']}/{item}")
+            date_controls[item] = row
+        for source in sorted(rows, key=lambda row: row["study_date"]):
+            date = str(source["study_date"])
+            date_controls = controls.get(date, {})
+            if set(date_controls) != expected:
+                continue
+            for scan in (1, 2, 3):
+                target = float(source[f"scan{scan}_dtcf"])
+                factors = {}
+                for method in ("continu", "pic", "plancher"):
+                    control = date_controls[scan, method]
+                    if not np.isclose(float(control["target_dtcf"]), target, atol=1e-7, rtol=0):
+                        raise ValueError(f"Pixel FOV target mismatch for {key}/{date}/FOV {scan}")
+                    factors[f"pixel_{method}_dtcf"] = float(control["recovered_dtcf"])
+                output.append({
+                    **{field: source[field] for field in ("patient_id", "cycle_id", "cycle_label", "study_date", "timepoint")},
+                    "fov": scan,
+                    "global_dtcf": float(source["global_dtcf_tau_0_632_us"]),
+                    "siemens_target_dtcf": target,
+                    **factors,
+                })
+    return output
+
+
+def plot_method_fov_factor_table(rows: Sequence[Mapping[str, Any]], output_path: Path) -> Path:
+    data, colors = [], []
+
+    def factor_text(value: Any) -> str:
+        return f"{float(value):.4f}".replace(".", ",")
+
+    for key, group_rows in _cycle_groups(rows):
+        acquisitions: dict[str, list[Mapping[str, Any]]] = {}
+        for row in group_rows:
+            acquisitions.setdefault(str(row["study_date"]), []).append(row)
+        for i, date in enumerate(sorted(acquisitions)):
+            scans = sorted(acquisitions[date], key=lambda row: int(row["fov"]))
+            first = scans[0]
+            data.append([
+                first["cycle_label"] if i == 0 else "",
+                _day_fr(first),
+                factor_text(first["global_dtcf"]),
+                *(" / ".join(factor_text(row[field]) for row in scans)
+                  for field in ("siemens_target_dtcf", "pixel_continu_dtcf", "pixel_pic_dtcf")),
+            ])
+            colors.append(CYCLE_COLORS.get(key, "#777777"))
+    return _draw_method_table(
+        data, colors, output_path,
+        headers=[
+            "Patient–cycle", "Jour", "Global\n(3 FOV)", "Siemens · cible\nFOV 1 / 2 / 3",
+            "Pixel · continu\nFOV 1 / 2 / 3", "Pixel · deux zones\nFOV 1 / 2 / 3",
+        ],
+        widths=[0.17, 0.05, 0.12, 0.22, 0.22, 0.22],
+        title="Facteurs DTCF par FOV selon la méthode",
+    )
+
+
+def generate_four_method_outputs() -> list[Path]:
+    rows = build_four_method_rows(
+        _read_csv_rows(SHARED_GLOBAL_COMPARISON_CSV_PATH),
+        _read_csv_rows(SHARED_FACTOR_TABLE_CSV_PATH),
+        _read_csv_rows(PIXEL_COMPARISON_CSV_PATH),
+    )
+    if not rows:
+        return []
+    outputs = [
+        _write_csv(SHARED_OUTPUT_DIR / "dtcf_comparaison_quatre_methodes.csv", rows),
+        plot_four_method_comparison(rows, SHARED_OUTPUT_DIR / "04_dtcf_comparaison_quatre_methodes.png"),
+        plot_four_method_table(rows, SHARED_OUTPUT_DIR / "02_dtcf_tableau_quatre_methodes.png"),
+    ]
+    fov_factors = build_method_fov_factor_rows(rows, PIXEL_COMPARISON_CSV_PATH.parent.parent / "pixel")
+    if fov_factors:
+        outputs.extend([
+            _write_csv(SHARED_OUTPUT_DIR / "dtcf_par_fov_par_methode.csv", fov_factors),
+            plot_method_fov_factor_table(fov_factors, SHARED_OUTPUT_DIR / "04_dtcf_par_fov_tableau_compact.png"),
+        ])
+    return outputs
+
+
 def generate_shared_outputs() -> list[Path]:
     """Regenerate generalized figures and CSV tables from all current cycles."""
     count_rows, fov_rows = collect_shared_dtcf_rows()
@@ -1773,7 +2033,7 @@ def generate_shared_outputs() -> list[Path]:
         SHARED_CONTRIBUTION_CSV_PATH,
         SHARED_GLOBAL_COMPARISON_CSV_PATH,
     ]
-    return outputs
+    return outputs + generate_four_method_outputs()
 
 
 def write_report(result: Mapping[str, Any], output_path: Path = REPORT_PATH) -> Path:
@@ -1885,4 +2145,15 @@ def run(
 
 
 if __name__ == "__main__":
-    run()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--compare-methods-only", action="store_true",
+                        help="Render the four-method comparison using the existing shared CSVs.")
+    args = parser.parse_args()
+    if args.compare_methods_only:
+        outputs = generate_four_method_outputs()
+        if not outputs:
+            parser.error("No matched global/FOV/pixel DTCF acquisition is available")
+        for path in outputs:
+            print(f"Saved: {path}")
+    else:
+        run()

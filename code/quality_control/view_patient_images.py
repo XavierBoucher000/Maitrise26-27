@@ -155,7 +155,9 @@ def load_ct_series(series_dir: Path) -> Dict[str, Any]:
     }
 
 
-def load_ct_for_qspect_day(qspect_dir: Path, qspect: Dict[str, Any]) -> Dict[str, Any]:
+def load_ct_for_qspect_day(
+    qspect_dir: Path, qspect: Dict[str, Any], *, require_same_day: bool = False,
+) -> Dict[str, Any]:
     ct_dirs = find_ct_series_dirs(qspect_dir)
     if not ct_dirs:
         raise ValueError(f"No CT series found in {qspect_dir}")
@@ -176,10 +178,14 @@ def load_ct_for_qspect_day(qspect_dir: Path, qspect: Dict[str, Any]) -> Dict[str
             getattr(ds, "AcquisitionTime", None),
         )
         same_day_penalty = 0 if qspect_date is not None and series_datetime is not None and series_datetime.date() == qspect_date else 1
+        if require_same_day and same_day_penalty != 0:
+            continue
         time_delta = abs((series_datetime - qspect_datetime).total_seconds()) if series_datetime is not None and qspect_datetime is not None else float("inf")
         candidates.append((same_day_penalty, ct_priority(description), time_delta, series_dir))
 
     if not candidates:
+        if require_same_day:
+            raise ValueError(f"No usable same-day CT/ACCT series for {qspect_date}")
         raise ValueError(f"No usable CT/ACCT series found in {qspect_dir}")
 
     _same_day, _priority, _delta, series_dir = min(candidates, key=lambda item: item[:3])
